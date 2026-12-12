@@ -183,14 +183,26 @@ class GitSyncTestCase(unittest.TestCase):
         plain = self.root / "普通目录"
         store = BoardStore(plain)
         store.initialize("离线仓")
-        with self.assertRaises(DelegationError) as caught:
-            sync_board(BoardService(store))
+        # Keep Git from discovering the source checkout above this temporary directory.
+        with patch("os.environ", {**os.environ, "GIT_CEILING_DIRECTORIES": str(self.root)}):
+            with self.assertRaises(DelegationError) as caught:
+                sync_board(BoardService(store))
         self.assertEqual(caught.exception.code, "not_git")
         initialize_git(plain)
         self.assertTrue((plain / ".git").is_dir())
         status = git(plain, "status", "--porcelain", "--untracked-files=all").stdout
         self.assertIn("data/board.json", status)
         self.assertEqual(git(plain, "rev-parse", "HEAD", check=False).returncode, 128)
+
+    def test_nested_board_never_syncs_its_parent_checkout(self):
+        nested = BoardStore(self.one / "嵌套目录")
+        nested.initialize("嵌套仓")
+        before = git(self.one, "rev-parse", "HEAD").stdout
+        with self.assertRaises(DelegationError) as caught:
+            sync_board(BoardService(nested))
+        self.assertEqual(caught.exception.code, "not_dedicated")
+        self.assertEqual(git(self.one, "rev-parse", "HEAD").stdout, before)
+        self.assertEqual(git(self.one, "diff", "--cached", "--name-only").stdout, "")
 
     def assert_stopped(self, service, code):
         local = service.store.root

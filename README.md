@@ -1,5 +1,7 @@
 # Delegation Board / AI 协作委托台
 
+**[下载团队安装包（ZIP）](https://github.com/lwjzlw/Fuuko_DelegationBoard/releases/download/v0.3.0/delegation-board-0.3.0-team.zip)**　[最新版本、wheel 和校验值](https://github.com/lwjzlw/Fuuko_DelegationBoard/releases/latest)　[各端接入指南](src/delegation_board/resources/CLIENTS.md)
+
 一个可独立使用、由 Git/JSON 支撑的跨仓库 AI 协作委托工具。发布人把边界清晰的任务委托给有余量的同学；接单人使用自己的账号和任意 AI 工具完成，发布人按具体交付版本验收。
 
 **0.3.0 支持 Codex、Antigravity CLI（agy）、DeepSeek Harness（DSH）、模型工作台（MW）和通用 MCP 客户端。** 每位成员可使用不同的助手，沿用 v1 数据格式。接单前用 `sync --pull-only` 获取最新任务，接单后立即 `sync`，确认团队上游已同步且接单人是自己再开工。
@@ -18,7 +20,25 @@
 
 ## 环境与安装
 
-需要 Python 3.11+；核心 CLI 只使用标准库。Git 只在本机引用解析和显式同步时需要。
+需要 Python 3.11 或更高版本。核心 CLI 只使用标准库。Git 用于克隆、初始化、解析本机引用和显式同步。
+
+### 从团队安装包开始
+
+解压 ZIP，在解压目录中使用独立 Python 环境执行下面的命令。只使用命令行时去掉文件名后的 `[mcp]`，可跳过导出步骤。
+
+```sh
+python -m pip install "./delegation_board-0.3.0-py3-none-any.whl[mcp]"
+ai-delegate --version
+ai-delegate export-clients ./my-clients
+```
+
+按 [各端接入指南](src/delegation_board/resources/CLIENTS.md) 选择自己的助手。`my-clients` 包含本机路径，请留在本机。每台电脑自行生成。MW 原生接入还需要工作台侧扩展。
+
+已有团队时，请向负责人获取私有协调仓地址，克隆后绑定路径。**本公开仓只发布工具源码和安装包，请不要在这里登记成员或提交团队任务。**
+
+### 从源码安装
+
+克隆本项目后，在项目根目录选择以下一条命令。
 
 ```bash
 python -m pip install .
@@ -51,15 +71,19 @@ ai-delegate config set --board-path "D:/Team/delegation-board"
 
 ### 2. 登记人员和业务仓库
 
+加入已有团队时先用 `ai-delegate person list --json` 和 `ai-delegate repo list --json` 核对已有记录，只登记缺少的对象。示例中的 `per_实际ID` 和 `repo_实际ID` 要整体替换为返回的完整 ID。
+
 ```bash
 ai-delegate person register "发布人" --json
-ai-delegate config set --person-id per_<返回的人员ID>
+ai-delegate config set --person-id "per_实际ID"
 
 ai-delegate repo register "业务仓库" --url "<可选仓库地址>" --json
-ai-delegate config set --repository repo_<返回的仓库ID>=<业务仓库本机路径>
+ai-delegate config set --repository "repo_实际ID=业务仓库本机路径"
 ```
 
-人员显示名称不是身份依据。业务仓库本机路径只写本机配置，不进入共享仓。解析 `HEAD` 等基准或成果引用前必须配置此路径；完整 40/64 位提交哈希可直接使用。
+新增登记后经授权执行 `ai-delegate sync --json`，确认已推送到团队上游。
+
+人员显示名称不是身份依据。业务仓库本机路径只写本机配置，不进入共享仓。解析 `HEAD` 等基准或成果引用前必须配置此路径。完整 40/64 位提交哈希可直接使用。
 
 ### 3. 发布、接单和交付
 
@@ -73,18 +97,18 @@ ai-delegate sync --json
 # 接单人，在自己的克隆执行
 ai-delegate sync --pull-only --json
 ai-delegate list invitations --json
-ai-delegate show com_<委托ID> --json
-ai-delegate claim com_<委托ID> --json
+ai-delegate show "com_实际ID" --json
+ai-delegate claim "com_实际ID" --json
 ai-delegate sync --json
-ai-delegate show com_<委托ID> --json
+ai-delegate show "com_实际ID" --json
 # 确认同步成功且 assignee_id 是自己后再工作
-ai-delegate progress com_<委托ID> "已复现，正在修复" --json
+ai-delegate progress "com_实际ID" "已复现，正在修复" --json
 ```
 
 在仓外填写 `templates/delivery.json` 的副本。检查项默认 `not_run`，按实际结果填写，删除不适用的占位项。接单人完成后提交并同步。
 
 ```bash
-ai-delegate submit com_<委托ID> delivery.json --json
+ai-delegate submit "com_实际ID" delivery.json --json
 ai-delegate sync --json
 ```
 
@@ -93,10 +117,10 @@ ai-delegate sync --json
 ```bash
 ai-delegate sync --pull-only --json
 ai-delegate list review --json
-ai-delegate show com_<委托ID> --json
-ai-delegate return com_<委托ID> dlv_<当前交付ID> --note "需要补充回归用例" --json
+ai-delegate show "com_实际ID" --json
+ai-delegate return "com_实际ID" "dlv_当前交付ID" --note "需要补充回归用例" --json
 # 或
-ai-delegate approve com_<委托ID> dlv_<当前交付ID> --note "验收通过" --json
+ai-delegate approve "com_实际ID" "dlv_当前交付ID" --note "验收通过" --json
 ai-delegate sync --json
 ```
 
@@ -186,7 +210,7 @@ MCP 可用 `delegation_list_people` 和 `delegation_list_repositories` 查询登
 
 不同 AI 应用的配置键和位置并不统一。工具不会自动修改客户端；合并前应查阅目标客户端文档、取得用户确认并备份现有配置。配置生成成功不等于宿主已加载，应通过目标客户端或官方 MCP 客户端验证初始化、`tools/list` 和一次只读调用。
 
-AI 辅助配置 skill 位于：
+0.3.0 的 [操作技能](src/delegation_board/resources/skill/SKILL.md) 随安装包分发。旧版配置技能保留了 0.2.0 的说明，使用当前版本时以本页和多端接入指南为准。
 
 ```text
 .agents/skills/configure-ai-delegation/SKILL.md
