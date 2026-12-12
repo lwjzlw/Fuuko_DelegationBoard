@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "delegation-board"
+version = "0.3.0"
+description = "Local-first, Git-backed cross-repository AI delegation board"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.3,<3"]
+
+[project.scripts]
+ai-delegate = "delegation_board.cli:main"
+ai-delegate-mcp = "delegation_board.mcp_server:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+delegation_board = [
+  "resources/CLIENTS.md",
+  "resources/skill/*.md",
+  "resources/board/*.md",
+  "resources/board/*.json",
+  "resources/board/.gitignore",
+  "resources/board/templates/*.json",
+]

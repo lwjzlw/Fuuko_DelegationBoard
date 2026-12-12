@@ -1,0 +1,19 @@
+{
+  "title": "",
+  "repository_id": "repo_",
+  "base_revision": "完整的40位或64位提交哈希，也可用HEAD并由本机仓库解析",
+  "visibility": "directed",
+  "invitee_ids": ["per_"],
+  "spec": {
+    "goal": "",
+    "context": "",
+    "inputs": [],
+    "in_scope": [],
+    "out_of_scope": [],
+    "deliverables": [],
+    "acceptance_criteria": [],
+    "validation_requirements": [],
+    "budget": "",
+    "stop_conditions": []
+  }
+}

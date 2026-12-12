@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+work/mcp-venv/
+.delegation-board.lock
+BOARD.md
