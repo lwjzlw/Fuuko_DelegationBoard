@@ -1,10 +1,10 @@
 # AI 协作委托台使用手册
 
-**[下载团队安装包（ZIP）](https://github.com/lwjzlw/Fuuko_DelegationBoard/releases/download/v0.3.0/delegation-board-0.3.0-team.zip)**　[最新版本、wheel 和校验值](https://github.com/lwjzlw/Fuuko_DelegationBoard/releases/latest)　[各端接入指南](../src/delegation_board/resources/CLIENTS.md)
+**[团队安装包、wheel 和校验值](https://github.com/lwjzlw/Fuuko_DelegationBoard/releases/latest)**　[各端接入指南](../src/delegation_board/resources/CLIENTS.md)
 
 一个可独立使用、由 Git/JSON 支撑的跨仓库 AI 协作委托工具。发布人把边界清晰的任务委托给有余量的同学；接单人使用自己的账号和任意 AI 工具完成，发布人按具体交付版本验收。
 
-**0.3.0 支持 Codex、Antigravity CLI（agy）、DeepSeek Harness（DSH）、模型工作台（MW）和通用 MCP 客户端。** 每位成员可使用不同的助手，沿用 v1 数据格式。接单前用 `sync --pull-only` 获取最新任务，接单后立即 `sync`，确认团队上游已同步且接单人是自己再开工。
+**支持 Codex、Antigravity CLI（agy）、DeepSeek Harness（DSH）、模型工作台（MW）和通用 MCP 客户端。** 每位成员可使用不同的助手，沿用 v1 数据格式。接单前用 `sync --pull-only` 获取最新任务，接单后立即 `sync`，确认团队上游已同步且接单人是自己再开工。
 
 它不共享账号、密钥或聊天记录，不要求统一模型、客户端或模型工作台，也不替代业务代码仓。协调仓只保存登记、需求、状态、交付链接和验证记录。
 
@@ -13,8 +13,8 @@
 - 开放或定向发布、拒绝与改派、唯一接单、进展、交付、退回、重交、验收和取消。
 - 人员、仓库、委托、交付和事件均使用稳定 ID。基准锁定到完整 Git 哈希。成果可以只提供链接，需要可复核的 Git 版本时填写 `result_revision`。
 - 每次交付追加为不可变版本，旧版本保留，只有当前版本可退回或验收。
-- `open`、`invitations`、`mine`、`published`、`review`、`all` 视图，以及跨仓库搜索和 Markdown 看板。
-- 只提醒当前需要本人处理的邀请、验收、返工、改派和取消；已读事件仅存本机。
+- `open`、`invitations`、`mine`、`published`、`review`、`attention`、`all` 视图，以及跨仓库搜索和 Markdown 看板。
+- 只提醒当前需要本人处理的邀请、验收、返工、改派、取消和时效问题。已读状态仅存本机。
 - 同一克隆内的文件锁、原子 JSON 写入和完整引用校验。
 - 可选官方 MCP stdio 服务与结构化 CLI 共用同一个 `BoardService`，没有另一套状态规则。
 
@@ -27,7 +27,7 @@
 解压 ZIP，在解压目录中使用独立 Python 环境执行下面的命令。只使用命令行时去掉文件名后的 `[mcp]`，可跳过导出步骤。
 
 ```sh
-python -m pip install "./delegation_board-0.3.0-py3-none-any.whl[mcp]"
+python -m pip install "./delegation_board-0.4.0-py3-none-any.whl[mcp]"
 ai-delegate --version
 ai-delegate export-clients ./my-clients
 ```
@@ -130,7 +130,41 @@ ai-delegate sync --json
 ai-delegate publish - --json < commission.json
 ```
 
-### 4. 查看提醒与看板
+### 4. 接单有效期、交付期限与停滞
+
+从 0.4.0 开始，可在委托的 `spec` 中加入 `timing`。三个字段均可省略，未指定的期限不生效。既有委托不自动补期限。下面只展示 `spec` 的可选部分。
+
+```json
+{
+  "timing": {
+    "claim_by": "2030-03-01T18:00:00+08:00",
+    "due_at": "2030-03-05T18:00:00+08:00",
+    "idle_days": 2
+  }
+}
+```
+
+| 约定 | 到达时刻后的处理 |
+|---|---|
+| `claim_by` 接单截止 | 暂停新接单和补发邀请，从可接列表隐藏，提醒发布人。可从发布记录或详情查到原委托。已接任务继续。 |
+| `due_at` 交付期限 | 若只设交付期限，未接单时提醒发布人，仍可接单。进行中或待返工时提醒双方，仍可提交。等待验收时不再催交。 |
+| `idle_days` 停滞天数 | 满指定的连续 24 小时数后提醒。待接单或待验收时提醒发布人，进行中或待返工时提醒双方。 |
+
+待接单从发布、最近补发邀请或接单续期起算。开工后从接单、退回或接单人最近一次进展起算。催问和交付续期不重置工作进度。验收从最近提交起算。已完成和已取消的委托不再产生时效提醒。
+
+时间须带 `Z` 或 `±HH:MM` 时区，精确到分钟或秒，统一存为 UTC。接单截止不能晚于交付期限。发布人可用下列命令设置或延长期限，替换日期和 ID，省略不改的参数。接单后只能延长交付期限。
+
+```bash
+ai-delegate extend "com_实际ID" --claim-by 2030-03-03T18:00+08:00 --due-at 2030-03-08T18:00+08:00 --json
+ai-delegate show "com_实际ID" --json
+ai-delegate list attention --json
+```
+
+续期在历史中追加记录，仍需经授权同步。以 `show` 或 `delegation_get` 返回的 `data.timing` 为准，原始 `spec` 保持不变。MCP 和 MW 的续期工具为 `delegation_extend`。
+
+提醒在查询时按本机时钟生成，无后台推送。`inbox` 只列未读，`list attention` 保留已读但仍需本人处理的时效问题。旧版 0.3 客户端能读取这些委托，但不会阻止过期接单。团队启用期限前请核对各接单端版本和系统时间。
+
+### 5. 查看提醒与看板
 
 ```bash
 ai-delegate inbox --json
@@ -210,7 +244,7 @@ MCP 可用 `delegation_list_people` 和 `delegation_list_repositories` 查询登
 
 不同 AI 应用的配置键和位置并不统一。工具不会自动修改客户端；合并前应查阅目标客户端文档、取得用户确认并备份现有配置。配置生成成功不等于宿主已加载，应通过目标客户端或官方 MCP 客户端验证初始化、`tools/list` 和一次只读调用。
 
-0.3.0 的 [操作技能](../src/delegation_board/resources/skill/SKILL.md) 随安装包分发。旧版配置技能保留了 0.2.0 的说明，使用当前版本时以本手册和多端接入指南为准。
+[操作技能](../src/delegation_board/resources/skill/SKILL.md) 随安装包分发。旧版配置技能保留了 0.2.0 的说明，使用当前版本时以本手册和多端接入指南为准。
 
 ```text
 .agents/skills/configure-ai-delegation/SKILL.md

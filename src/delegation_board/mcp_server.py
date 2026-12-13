@@ -87,7 +87,11 @@ def register_tools(server, local: LocalConfig, board_override=None, person_overr
     def delegation_list_repositories() -> dict[str, Any]:
         return call(lambda: {"repositories": service().store.list_repositories()})
 
-    @server.tool(description="发布开放或定向委托；data 使用委托模板字段。", structured_output=True)
+    @server.tool(
+        description="按模板发布开放或定向委托。spec.timing 可选填接单截止 claim_by、交付截止 due_at"
+                    "（带时区的 ISO 8601 时间）及停滞提醒天数 idle_days。",
+        structured_output=True,
+    )
     def delegation_publish(data: dict) -> dict[str, Any]:
         return call(lambda: {"commission": service().publish(data)})
 
@@ -107,6 +111,15 @@ def register_tools(server, local: LocalConfig, board_override=None, person_overr
     def delegation_progress(commission_id: str, note: str) -> dict[str, Any]:
         return call(lambda: {"commission": service().progress(commission_id, note)})
 
+    @server.tool(
+        description="委托续期。发布人可延长接单截止 claim_by 或交付期限 due_at，至少提供一个带时区的 ISO 8601 时间。",
+        structured_output=True,
+    )
+    def delegation_extend(
+        commission_id: str, claim_by: str | None = None, due_at: str | None = None
+    ) -> dict[str, Any]:
+        return call(lambda: {"commission": service().extend(commission_id, claim_by=claim_by, due_at=due_at)})
+
     @server.tool(description="提交不可变的新交付版本；data 使用交付模板字段。", structured_output=True)
     def delegation_submit(commission_id: str, data: dict) -> dict[str, Any]:
         return call(lambda: {"commission": service().submit(commission_id, data)})
@@ -123,7 +136,11 @@ def register_tools(server, local: LocalConfig, board_override=None, person_overr
     def delegation_cancel(commission_id: str, note: str = "") -> dict[str, Any]:
         return call(lambda: {"commission": service().cancel(commission_id, note)})
 
-    @server.tool(description="按 all/open/invitations/mine/published/review 查询委托摘要。", structured_output=True)
+    @server.tool(
+        description="按 all/open/invitations/mine/published/review/attention 查询委托摘要。"
+                    "attention 列出本人仍需处理的时效提醒，含已读。",
+        structured_output=True,
+    )
     def delegation_list(
         view: str = "all",
         query: str = "",
@@ -138,11 +155,11 @@ def register_tools(server, local: LocalConfig, board_override=None, person_overr
 
         return call(operation)
 
-    @server.tool(description="读取一项委托的完整记录、交付和历史。", structured_output=True)
+    @server.tool(description="读取委托完整记录、交付和历史。当前有效期限及提醒见 timing。", structured_output=True)
     def delegation_get(commission_id: str) -> dict[str, Any]:
-        return call(lambda: {"commission": service().get(commission_id)})
+        return call(lambda: service().details(commission_id))
 
-    @server.tool(description="列出当前人员未读且仍可处理的提醒。", structured_output=True)
+    @server.tool(description="列出当前人员未读且仍可处理的提醒，包括接单到期、交付逾期和停滞。", structured_output=True)
     def delegation_inbox() -> dict[str, Any]:
         def operation():
             current = service()

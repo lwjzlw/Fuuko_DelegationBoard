@@ -15,7 +15,7 @@ from .git_sync import initialize_git, sync_board
 from .models import DelegationError, STATUSES, require_dict
 from .storage import BoardStore
 
-VIEWS = ("all", "open", "invitations", "mine", "published", "review")
+VIEWS = ("all", "open", "invitations", "mine", "published", "review", "attention")
 SUPPRESS = argparse.SUPPRESS
 
 
@@ -69,7 +69,10 @@ def build_parser() -> Parser:
     repository_register.add_argument("--description", default="")
     repository_commands.add_parser("list", parents=[common])
 
-    publish = commands.add_parser("publish", parents=[common], help="从 JSON 文件或标准输入发布委托")
+    publish = commands.add_parser(
+        "publish", parents=[common], help="从 JSON 文件或标准输入发布委托",
+        description="spec.timing 可选填接单截止 claim_by、交付截止 due_at（带时区的 ISO 8601 时间）和停滞提醒天数 idle_days。",
+    )
     publish.add_argument("input", help="UTF-8 JSON 文件；- 表示标准输入")
 
     invite = commands.add_parser("invite", parents=[common], help="补发或改发定向邀请")
@@ -87,6 +90,14 @@ def build_parser() -> Parser:
     progress = commands.add_parser("progress", parents=[common], help="记录不产生提醒的进展")
     progress.add_argument("commission_id")
     progress.add_argument("note")
+
+    extend = commands.add_parser(
+        "extend", parents=[common], help="发布人延长接单或交付期限",
+        description="发布人延长接单或交付期限，至少提供一个新截止时间。",
+    )
+    extend.add_argument("commission_id")
+    extend.add_argument("--claim-by", help="新接单截止时间，使用带时区的 ISO 8601 时间")
+    extend.add_argument("--due-at", help="新交付截止时间，使用带时区的 ISO 8601 时间")
 
     submit = commands.add_parser("submit", parents=[common], help="从 JSON 文件或标准输入提交成果")
     submit.add_argument("commission_id")
@@ -107,7 +118,10 @@ def build_parser() -> Parser:
     cancel.add_argument("--note", default="")
 
     listing = commands.add_parser("list", parents=[common], help="查询委托")
-    listing.add_argument("view", nargs="?", default="all", choices=VIEWS)
+    listing.add_argument(
+        "view", nargs="?", default="all", choices=VIEWS,
+        help="attention 列出本人仍需处理的时效提醒，含已读",
+    )
     add_filters(listing)
 
     show = commands.add_parser("show", parents=[common], help="查看完整委托记录")
@@ -259,6 +273,8 @@ def execute(args, local: LocalConfig):
         return {"commission": service.decline(args.commission_id, args.note)}
     if command == "progress":
         return {"commission": service.progress(args.commission_id, args.note)}
+    if command == "extend":
+        return {"commission": service.extend(args.commission_id, claim_by=args.claim_by, due_at=args.due_at)}
     if command == "submit":
         return {"commission": service.submit(args.commission_id, load_json_input(args.input))}
     if command == "return":
@@ -276,7 +292,7 @@ def execute(args, local: LocalConfig):
         )
         return {"commissions": records, "count": len(records)}
     if command == "show":
-        return {"commission": service.get(args.commission_id)}
+        return service.details(args.commission_id)
     if command == "inbox":
         items = service.inbox(local.load_seen(service))
         return {"items": items, "count": len(items)}
@@ -318,7 +334,8 @@ def print_human(command: str, data: dict) -> None:
     if command == "list":
         print(f"共 {data['count']} 项委托")
         for item in data["commissions"]:
-            print(f"{item['commission_id']}  {item['status']}  {item['title']}")
+            label = item["timing"]["label"]
+            print(f"{item['commission_id']}  {item['status']}  {item['title']}" + (f"  {label}" if label else ""))
         return
     if command == "inbox":
         print(f"共 {data['count']} 条未读待办")
@@ -327,10 +344,14 @@ def print_human(command: str, data: dict) -> None:
                 f"{item['event']['event_id']}  {item['action']}  "
                 f"{item['commission']['commission_id']}  {item['commission']['title']}"
             )
+            if item["action"] in {"claim_expired", "delivery_overdue", "idle", "deadline_extended"}:
+                print(f"  {item['event']['note']}")
         return
     if "commission" in data:
         record = data["commission"]
         if command == "show":
+            if data["timing"]["label"]:
+                print(data["timing"]["label"])
             print(json.dumps(record, ensure_ascii=False, indent=2))
             return
         print(f"{record['commission_id']}  {record['status']}  {record['title']}")

@@ -14,6 +14,7 @@
     "acceptance_criteria": [],
     "validation_requirements": [],
     "budget": "",
+    "timing": {},
     "stop_conditions": []
   }
 }

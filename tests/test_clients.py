@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,9 +16,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from delegation_board import __version__
 from delegation_board.cli import main
 from delegation_board.clients import registration, render_registration
-from delegation_board.config import LocalConfig
+from delegation_board.config import CONFIG_ENV, LocalConfig
 from delegation_board.models import DelegationError
-from delegation_board.mw_plugin import SPECS
+from delegation_board.mw_plugin import SPECS, call
 
 
 class ClientTests(unittest.TestCase):
@@ -97,9 +98,32 @@ class ClientTests(unittest.TestCase):
         for name, original in originals.items():
             self.assertEqual((target / name).read_bytes(), original)
 
+    def test_mw_extension_and_current_deadline(self):
+        self.invoke("init", str(self.path / "board"), "--name", "时效测试", "--json")
+        setup = self.local.service()
+        owner = setup.register_person("发布人")["person_id"]
+        repo = setup.register_repository("资料")["repository_id"]
+        self.local.update(person_id=owner)
+        record = self.local.service().publish({
+            "title": "审阅", "repository_id": repo, "base_revision": "a" * 40,
+            "spec": {"goal": "审阅", "acceptance_criteria": ["列明问题"], "timing": {"due_at": "2099-01-01T00:00:00Z"}},
+        })
+        native = SimpleNamespace(mode="full")
+        args = {"commission_id": record["commission_id"]}
+        due = "2099-02-01T00:00:00Z"
+        with patch.dict(os.environ, {CONFIG_ENV: str(self.local.path)}):
+            result = call(native, "delegation_extend", {**args, "due_at": due})
+            self.assertEqual(result["commission"]["revision"], 2)
+            details = call(native, "delegation_get", args)
+            self.assertEqual(details["timing"]["due_at"], due)
+            self.assertEqual(call(native, "delegation_list", {"view": "attention"})["count"], 0)
+
     def test_mw_arguments_include_no_identity_or_config_override(self):
         tools = {spec["name"]: spec["parameters"] for spec in SPECS["delegation_board"]}
         self.assertIn("delegation_status", tools)
+        self.assertEqual(tools["delegation_extend"]["required"], ["commission_id"])
+        for key in ("claim_by", "due_at"):
+            self.assertEqual(tools["delegation_extend"]["properties"][key], {"type": "string"})
         self.assertEqual(tools["delegation_return"]["required"], ["commission_id", "delivery_id", "note"])
         self.assertEqual(tools["delegation_mark_read"]["properties"]["event_ids"]["items"], {"type": "string"})
         self.assertEqual(tools["delegation_sync"]["properties"]["pull_only"]["type"], "boolean")

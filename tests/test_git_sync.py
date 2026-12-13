@@ -102,6 +102,35 @@ class GitSyncTestCase(unittest.TestCase):
             }
         )
 
+    def test_deadlines_survive_sync_without_rewriting_published_records(self):
+        owner = self.service(self.one, self.owner)
+        worker = self.service(self.two, self.worker)
+        record = owner.publish({
+            "title": "跨克隆续期", "repository_id": self.repository, "base_revision": BASE,
+            "spec": {"goal": "复核", "acceptance_criteria": ["有结论"],
+                     "timing": {"claim_by": "2099-01-01T00:00:00Z"}},
+        })
+        cid = record["commission_id"]
+        sync_board(owner)
+        sync_board(worker, pull_only=True)
+        with patch("delegation_board.service.utc_now", return_value="2099-01-01T00:00:00Z"):
+            self.assertFalse(worker.list_commissions("open"))
+            with self.assertRaises(DelegationError) as caught:
+                worker.claim(cid)
+            self.assertEqual(caught.exception.code, "claim_expired")
+            self.assertFalse(git(self.two, "status", "--porcelain").stdout)
+            owner.extend(cid, claim_by="2099-01-03T00:00:00Z")
+            sync_board(owner)
+            sync_board(worker, pull_only=True)
+            self.assertEqual(worker.list_commissions("open")[0]["commission_id"], cid)
+            worker.claim(cid)
+            sync_board(worker)
+            sync_board(owner, pull_only=True)
+            latest = owner.get(cid)
+            self.assertEqual(latest["assignee_id"], self.worker)
+            self.assertEqual(latest["spec"], record["spec"])
+            self.assertEqual(latest["history"][:1], record["history"])
+
     def test_sync_visibility_unrelated_files_and_empty_commit(self):
         first = self.service(self.one, self.owner)
         second = self.service(self.two, self.worker)

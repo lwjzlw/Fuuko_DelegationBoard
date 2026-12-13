@@ -151,6 +151,42 @@ class CliTestCase(unittest.TestCase):
         self.assertIn("中文委托：修复解析器", output.read_text(encoding="utf-8"))
         self.assertTrue(self.invoke("validate")["data"]["valid"])
 
+    def test_timing_views_and_extension(self):
+        self.invoke("init", str(self.board), "--name", "续期测试")
+        owner = self.register("发布人")["person_id"]
+        worker = self.register("接单人")["person_id"]
+        self.invoke("config", "set", "--person-id", owner)
+        repo = self.invoke("repo", "register", "资料")["data"]["repository"]["repository_id"]
+        form = self.publish_input(repo, worker)
+        form["spec"]["timing"] = {
+            "claim_by": "2099-01-01T00:00:00Z", "due_at": "2099-01-12T00:00:00Z", "idle_days": 3,
+        }
+        record = self.invoke("publish", "-", stdin=json.dumps(form))["data"]["commission"]
+        cid = record["commission_id"]
+        self.invoke("extend", cid, expected=1)
+        due = "2099-02-01T00:00:00Z"
+        denied = self.invoke("extend", cid, "--person", worker, "--due-at", due, expected=1)
+        self.assertEqual(denied["error"]["code"], "not_requester")
+        extended = self.invoke("extend", cid, "--claim-by", "2099-01-02T08:00:00+08:00", "--due-at", due)
+        self.assertEqual(extended["data"]["commission"]["revision"], 2)
+        shown = self.invoke("show", cid)["data"]
+        self.assertEqual(shown["commission"]["spec"], record["spec"])
+        timing = shown["timing"]
+        self.assertEqual(timing["claim_by"], "2099-01-02T00:00:00Z")
+        self.assertEqual(timing["due_at"], due)
+        self.assertTrue(timing["label"])
+        for args in (("list", "published"), ("show", cid)):
+            self.assertIn(timing["label"], self.invoke(*args, json_output=False)["stdout"])
+        self.assertEqual(self.invoke("list", "attention")["data"]["count"], 0)
+        with patch("delegation_board.service.utc_now", return_value=timing["claim_by"]):
+            reminders = self.invoke("inbox")["data"]["items"]
+            self.assertEqual([item["action"] for item in reminders], ["claim_expired"])
+            self.assertIn(reminders[0]["event"]["note"], self.invoke("inbox", json_output=False)["stdout"])
+            self.invoke("mark-read", "--all")
+            self.assertEqual(self.invoke("inbox")["data"]["count"], 0)
+            self.assertEqual(self.invoke("list", "attention")["data"]["count"], 1)
+            self.invoke("claim", cid, "--person", worker, expected=1)
+
     def test_environment_overrides_and_json_errors(self):
         self.invoke("init", str(self.board), "--name", "环境测试")
         owner = self.register("默认人员")

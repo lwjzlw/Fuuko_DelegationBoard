@@ -4,6 +4,9 @@ from datetime import datetime, timezone
 import re
 import uuid
 
+from .errors import DelegationError
+from .timing import normalize, update_deadlines
+
 SCHEMA_VERSION = 1
 STATUSES = ("available", "in_progress", "in_review", "changes_requested", "approved", "cancelled")
 VISIBILITIES = ("open", "directed")
@@ -22,13 +25,6 @@ EVENT_TYPES = (
 )
 ID_RE = re.compile(r"^[a-z]+_[0-9a-f]{32}$")
 COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-
-
-class DelegationError(Exception):
-    def __init__(self, message: str, code: str = "validation", exit_code: int = 1):
-        super().__init__(message)
-        self.code = code
-        self.exit_code = exit_code
 
 
 def utc_now() -> str:
@@ -154,7 +150,7 @@ def validate_repository(record: dict) -> dict:
     return record
 
 
-def make_spec(data: dict | None) -> dict:
+def make_spec(data: dict | None, *, now: str | None = None) -> dict:
     data = require_dict(data or {}, "spec")
     allowed = {
         "goal",
@@ -167,11 +163,14 @@ def make_spec(data: dict | None) -> dict:
         "validation_requirements",
         "budget",
         "stop_conditions",
+        "timing",
     }
     unknown = set(data) - allowed
     if unknown:
         raise DelegationError("spec 含未知字段：" + ", ".join(sorted(unknown)))
+    timing = normalize(data.get("timing", {}), now=now or utc_now())
     return {
+        **({"timing": timing} if timing else {}),
         "goal": require_text(data.get("goal"), "spec.goal"),
         "context": optional_text(data.get("context"), "spec.context"),
         "inputs": string_list(data.get("inputs"), "spec.inputs"),
@@ -191,6 +190,7 @@ def make_spec(data: dict | None) -> dict:
 
 def validate_spec(record: dict) -> dict:
     require_dict(record, "spec")
+    normalize(record.get("timing", {}))
     require_text(record.get("goal"), "spec.goal")
     optional_text(record.get("context"), "spec.context")
     for field in (
@@ -216,13 +216,14 @@ def make_event(
     delivery_id: str | None = None,
     note: str = "",
     recipients: list[str] | None = None,
+    at: str | None = None,
 ) -> dict:
     if event_type not in EVENT_TYPES:
         raise DelegationError(f"未知事件类型：{event_type}")
     return {
         "event_id": new_id("evt"),
         "type": event_type,
-        "at": utc_now(),
+        "at": at or utc_now(),
         "actor_id": actor_id,
         "from_status": from_status,
         "to_status": to_status,
@@ -293,7 +294,7 @@ def make_commission(data: dict, requester_id: str, base_revision: str) -> dict:
             }
             for person_id in invitee_ids
         ],
-        "spec": make_spec(data.get("spec")),
+        "spec": make_spec(data.get("spec"), now=now),
         "status": "available",
         "assignee_id": None,
         "deliveries": [],
@@ -309,6 +310,7 @@ def make_commission(data: dict, requester_id: str, base_revision: str) -> dict:
             requester_id,
             None,
             "available",
+            at=now,
             recipients=invitee_ids if visibility == "directed" else [],
         )
     )
@@ -475,6 +477,7 @@ def _validate_history(record: dict) -> None:
         raise DelegationError("commission.revision 必须等于历史事件数")
 
     requester = record["requester_id"]
+    timing = record["spec"].get("timing", {})
     directed = record["visibility"] == "directed"
     invitations = {}
     event_ids = set()
@@ -495,6 +498,9 @@ def _validate_history(record: dict) -> None:
         check((index == 0) == (kind == "published"), "首条须为发布，且不得重复发布")
         check(status not in ("approved", "cancelled"), "已结束的委托不能再变更")
         check(event["from_status"] == status, "与前一状态不衔接")
+        if "deadline_extension" in event:
+            check(kind == "progress" and actor == requester, "续期必须由发布人记录")
+            timing = update_deadlines(timing, event["deadline_extension"], status, event["at"])
         if kind in ("published", "invited", "returned", "approved", "cancelled"):
             check(actor == requester, "操作人必须是发布人")
         if kind not in ("submitted", "returned", "approved"):

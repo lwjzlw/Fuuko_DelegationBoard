@@ -21,6 +21,7 @@ from .models import (
     validate_id,
 )
 from .storage import BoardStore
+from .timing import DEADLINES, effective_terms, evaluate, reminders, update_deadlines
 
 STATUS_LABELS = {
     "available": "待接单",
@@ -128,6 +129,7 @@ class BoardService:
             invitee_ids = string_list(invitee_ids, "invitee_ids", required=True)
             changed = []
             now = utc_now()
+            self._check_claim_period(record, now)
             for person_id in invitee_ids:
                 validate_id(person_id, "per", "invitee_ids[]")
                 self.store.load_person(person_id)
@@ -155,6 +157,11 @@ class BoardService:
             self.store.save_commission(record)
             return record
 
+    @staticmethod
+    def _check_claim_period(record: dict, now: str) -> None:
+        if evaluate(record, now)["claim_expired"]:
+            raise DelegationError("接单期限已过，请联系发布人续期后再接单或补发邀请", "claim_expired")
+
     def claim(self, commission_id: str) -> dict:
         with self.store.lock():
             record = self.store.load_commission(commission_id)
@@ -173,12 +180,14 @@ class BoardService:
                 )
                 if invitation is None:
                     raise DelegationError("当前人员没有此委托的待处理邀请", "not_invited")
+            now = utc_now()
+            self._check_claim_period(record, now)
             record["status"] = "in_progress"
             record["assignee_id"] = actor
             if invitation is not None:
                 invitation["status"] = "accepted"
-                invitation["responded_at"] = utc_now()
-            self._append_event(record, "claimed", actor, "available", "in_progress")
+                invitation["responded_at"] = now
+            self._append_event(record, "claimed", actor, "available", "in_progress", at=now)
             self.store.save_commission(record)
             return record
 
@@ -229,6 +238,21 @@ class BoardService:
                 record["status"],
                 note=require_text(note, "note"),
             )
+            self.store.save_commission(record)
+            return record
+
+    def extend(self, commission_id: str, *, claim_by: str | None = None, due_at: str | None = None) -> dict:
+        with self.store.lock():
+            record = self.store.load_commission(commission_id)
+            actor = self._requester(record)
+            now = utc_now()
+            changes = {k: v for k, v in {"claim_by": claim_by, "due_at": due_at}.items() if v is not None}
+            status = record["status"]
+            terms = update_deadlines(effective_terms(record), changes, status, now)
+            note = "调整期限，" + "，".join(f"{DEADLINES[k]} {terms[k]}" for k in changes)
+            self._append_event(record, "progress", actor, status, status, note=note, at=now)
+            # v1 客户端保留进展事件的附加信息，原始 spec 永远不改。
+            record["history"][-1]["deadline_extension"] = {k: terms[k] for k in changes}
             self.store.save_commission(record)
             return record
 
@@ -351,6 +375,7 @@ class BoardService:
         delivery_id: str | None = None,
         note: str = "",
         recipients: list[str] | None = None,
+        at: str | None = None,
     ) -> None:
         record["history"].append(
             make_event(
@@ -361,13 +386,18 @@ class BoardService:
                 delivery_id=delivery_id,
                 note=note,
                 recipients=recipients,
+                at=at or utc_now(),
             )
         )
         record["revision"] += 1
-        record["updated_at"] = utc_now()
+        record["updated_at"] = record["history"][-1]["at"]
 
     def get(self, commission_id: str) -> dict:
         return self.store.load_commission(commission_id)
+
+    def details(self, commission_id: str) -> dict:
+        record = self.get(commission_id)
+        return {"commission": record, "timing": evaluate(record, utc_now())}
 
     def list_commissions(
         self,
@@ -377,7 +407,7 @@ class BoardService:
         repository_id: str | None = None,
         status: str | None = None,
     ) -> list[dict]:
-        if view not in {"all", "open", "invitations", "mine", "published", "review"}:
+        if view not in {"all", "open", "invitations", "mine", "published", "review", "attention"}:
             raise DelegationError(f"未知查询视图：{view}")
         if status and status not in STATUS_LABELS:
             raise DelegationError(f"未知委托状态：{status}")
@@ -387,6 +417,7 @@ class BoardService:
             people = {item["person_id"]: item for item in self.store.list_people()}
             repositories = {item["repository_id"]: item for item in self.store.list_repositories()}
         result = []
+        now = utc_now()
         for record in records:
             if view == "open" and not (record["status"] == "available" and record["visibility"] == "open"):
                 continue
@@ -414,11 +445,21 @@ class BoardService:
                 haystack = json.dumps([record, related], ensure_ascii=False).casefold()
                 if query.casefold() not in haystack:
                     continue
-            result.append(self.summary(record))
+            summary = self.summary(record, now)
+            timing = summary["timing"]
+            if view == "open" and timing["claim_expired"]:
+                continue
+            if view == "invitations" and summary["invitation_status"] == "pending" and (
+                timing["claim_expired"] or record["status"] != "available"
+            ):
+                continue
+            if view == "attention" and not any(reminders(record, timing, actor)):
+                continue
+            result.append(summary)
         result.sort(key=lambda item: item["updated_at"], reverse=True)
         return result
 
-    def summary(self, record: dict) -> dict:
+    def summary(self, record: dict, now: str | None = None) -> dict:
         invitation_status = None
         if self.actor_id:
             invitation = next(
@@ -438,13 +479,37 @@ class BoardService:
             "current_delivery_id": record["current_delivery_id"],
             "invitation_status": invitation_status,
             "updated_at": record["updated_at"],
+            "timing": evaluate(record, now or utc_now()),
         }
 
     def inbox(self, seen: set[str]) -> list[dict]:
         actor = self._actor()
         latest = {}
+        now = utc_now()
         for record in self.store.list_commissions():
+            summary = self.summary(record, now)
+            timing = summary["timing"]
+            for event in reminders(record, timing, actor):
+                latest[(record["commission_id"], event["type"])] = {
+                    "action": event["type"], "commission": summary, "event": event,
+                }
+            if timing["claim_expired"]:
+                continue
             for event in record["history"]:
+                if "deadline_extension" in event:
+                    # 用续期事件的独立 ID 更新已读邀请，不改旧版协议的收件人。
+                    action = None
+                    if record["status"] == "available" and summary["invitation_status"] == "pending":
+                        action = "invitation"
+                    elif (record["status"] in {"in_progress", "changes_requested"}
+                          and record["assignee_id"] == actor != record["requester_id"]
+                          and event["from_status"] != "available" and not timing["delivery_overdue"]):
+                        action = "deadline_extended"
+                    if action:
+                        latest[(record["commission_id"], action)] = {
+                            "action": action, "commission": summary, "event": event,
+                        }
+                    continue
                 if actor not in event["recipients"]:
                     continue
                 if not self._event_actionable(record, event, actor):
@@ -460,7 +525,7 @@ class BoardService:
                 if action:
                     latest[(record["commission_id"], action)] = {
                         "action": action,
-                        "commission": self.summary(record),
+                        "commission": summary,
                         "event": event,
                     }
         # Marking the latest invitation read must not revive an earlier round.
@@ -555,14 +620,15 @@ class BoardService:
             "",
             f"共 {len(records)} 项。ID 是操作的唯一依据；此文件可随时重建，不必提交。",
             "",
-            "| 状态 | 标题 | 发布人 | 接单人 | 仓库 | 委托 ID | 更新时间 |",
-            "|---|---|---|---|---|---|---|",
+            "| 状态 | 标题 | 时效 | 发布人 | 接单人 | 仓库 | 委托 ID | 更新时间 |",
+            "|---|---|---|---|---|---|---|---|",
         ]
         for item in records:
             assignee = item["assignee_id"]
             cells = [
                 STATUS_LABELS[item["status"]],
                 item["title"],
+                item["timing"]["label"] or "—",
                 f"{people.get(item['requester_id'], item['requester_id'])} (`{item['requester_id']}`)",
                 f"{people.get(assignee, assignee)} (`{assignee}`)" if assignee else "—",
                 f"{repositories.get(item['repository_id'], item['repository_id'])} (`{item['repository_id']}`)",

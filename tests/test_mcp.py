@@ -118,6 +118,7 @@ class McpStdioTestCase(unittest.IsolatedAsyncioTestCase):
             templates = (await self.call(owner, "delegation_templates"))["data"]
             self.assertEqual(templates["delivery"]["checks"][0]["status"], "not_run")
             self.assertIn("delegation_publish", names)
+            self.assertIn("delegation_extend", names)
             self.assertIn("delegation_claim", names)
             self.assertIn("delegation_sync", names)
             self.assertIn("delegation_list_people", names)
@@ -137,15 +138,25 @@ class McpStdioTestCase(unittest.IsolatedAsyncioTestCase):
                         "base_revision": BASE,
                         "visibility": "directed",
                         "invitee_ids": [self.worker],
-                        "spec": {"goal": "验证真实 stdio", "acceptance_criteria": ["完整闭环通过"]},
+                        "spec": {
+                            "goal": "验证真实 stdio", "acceptance_criteria": ["完整闭环通过"],
+                            "timing": {"claim_by": "2099-01-01T00:00:00Z"},
+                        },
                     }
                 },
             )
             self.assertTrue(published["ok"])
             commission = published["data"]["commission"]
             commission_id = commission["commission_id"]
+            extension = {"commission_id": commission_id, "claim_by": "2099-02-01T00:00:00Z"}
+            extended = await self.call(owner, "delegation_extend", extension)
+            self.assertEqual(extended["data"]["commission"]["revision"], 2)
+            attention = await self.call(owner, "delegation_list", {"view": "attention"})
+            self.assertEqual(attention["data"]["count"], 0)
 
         async with self.session(self.worker) as worker:
+            details = await self.call(worker, "delegation_get", {"commission_id": commission_id})
+            self.assertEqual(details["data"]["timing"]["claim_by"], extension["claim_by"])
             inbox = await self.call(worker, "delegation_inbox")
             self.assertEqual(inbox["data"]["count"], 1)
             self.assertEqual(inbox["data"]["items"][0]["action"], "invitation")
